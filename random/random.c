@@ -31,6 +31,16 @@
 #  endif
 #endif
 
+#if defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
+#  if defined(__has_builtin)
+#    if __has_builtin(__builtin_arm_rndr) || __has_builtin(__builtin_arm_rndrs)
+#      define PSNIP_RANDOM__SECURE_ALLOW_ARM_RNG
+#    endif
+#  elif (defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 8)))
+#    define PSNIP_RANDOM__SECURE_ALLOW_ARM_RNG
+#  endif
+#endif
+
 static int (* psnip_random_secure_generate)(size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM(length)]) = NULL;
 static psnip_once psnip_random_secure_once = PSNIP_ONCE_INIT;
 
@@ -132,6 +142,47 @@ psnip_random__rdrand (size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM
 }
 #endif
 
+#if defined(PSNIP_RANDOM__SECURE_ALLOW_ARM_RNG)
+#if defined(__GNUC__) && !defined(__INTEL_COMPILER)
+__attribute__((__target__("armv8.5-a+rng")))
+#endif
+static int
+psnip_random__arm_rng (size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM(length)]) {
+  size_t remaining = length;
+  unsigned int r;
+  unsigned long long int v;
+
+  while (remaining > 0) {
+    do {
+#if defined(__GNUC__)
+      r = __builtin_arm_rndr(&v);
+#else
+      // For non-GNU compilers, we need to implement RDRND inline assembly
+      __asm__ __volatile__ (
+        "mrs %w0, s3_3_c2_c4_0\n"
+        "cbnz %w0, 1f\n"
+        "rndr %x1\n"
+        "1:\n"
+        : "=r"(r), "=r"(v)
+        :
+        : "cc"
+      );
+#endif
+    } while (r == 0);
+
+    if (remaining >= sizeof(v)) {
+      memcpy(&(data[length - remaining]), &v, sizeof(v));
+      remaining -= sizeof(v);
+    } else {
+      memcpy(&(data[length - remaining]), &v, remaining);
+      remaining = 0;
+    }
+  }
+
+  return 0;
+}
+#endif
+
 #if defined(_WIN32)
 static HMODULE psnip_rand_secure__advapi32_dll = NULL;
 static BOOLEAN (APIENTRY *psnip_rand_secure__RtlGenRandom)(void*, ULONG);
@@ -210,6 +261,20 @@ psnip_random_secure_init(void) {
   }
 #endif
 
+#if defined(PSNIP_RANDOM__SECURE_ALLOW_ARM_RNG)
+  if (psnip_cpu_feature_check(PSNIP_CPU_FEATURE_ARM_RNG)) {
+    psnip_random_secure_generate = &psnip_random__arm_rng;
+    return;
+  }
+#endif
+
+#if defined(PSNIP_RANDOM__SECURE_ALLOW_RDRAND)
+  if (psnip_cpu_feature_check(PSNIP_CPU_FEATURE_X86_RDRND)) {
+    psnip_random_secure_generate = &psnip_random__rdrand;
+    return;
+  }
+#endif
+
   if (psnip_random_secure_generate_dev_urandom(0, NULL) == 0) {
     psnip_random_secure_generate = &psnip_random_secure_generate_dev_urandom;
     return;
@@ -219,13 +284,6 @@ psnip_random_secure_init(void) {
     psnip_random_secure_generate = &psnip_random_secure_generate_dev_random;
     return;
   }
-
-#if defined(PSNIP_RANDOM__SECURE_ALLOW_RDRAND)
-  if (psnip_cpu_feature_check(PSNIP_CPU_FEATURE_X86_RDRND)) {
-    psnip_random_secure_generate = &psnip_random__rdrand;
-    return;
-  }
-#endif
 }
 #endif
 

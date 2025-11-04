@@ -51,7 +51,7 @@ static psnip_once psnip_cpu_once = PSNIP_ONCE_INIT;
 
 #if defined(PSNIP_CPU_ARCH_X86) || defined(PSNIP_CPU_ARCH_X86_64)
 static unsigned int psnip_cpuinfo[8 * 4] = { 0, };
-#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM_64)
+#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
 static unsigned long psnip_cpuinfo[2] = { 0, };
 #endif
 
@@ -61,7 +61,7 @@ static void psnip_cpu_init(void) {
   for (i = 0 ; i < 8 ; i++) {
     psnip_cpu_getid(i, (int*) &(psnip_cpuinfo[i * 4]));
   }
-#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM_64)
+#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
   psnip_cpuinfo[0] = getauxval (AT_HWCAP);
   psnip_cpuinfo[1] = getauxval (AT_HWCAP2);
 #endif
@@ -71,14 +71,14 @@ int
 psnip_cpu_feature_check (enum PSnipCPUFeature feature) {
 #if defined(PSNIP_CPU_ARCH_X86) || defined(PSNIP_CPU_ARCH_X86_64)
   unsigned int i, r, b;
-#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM_64)
+#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
   unsigned long b, i;
 #endif
 
 #if defined(PSNIP_CPU_ARCH_X86) || defined(PSNIP_CPU_ARCH_X86_64)
   if ((feature & PSNIP_CPU_FEATURE_CPU_MASK) != PSNIP_CPU_FEATURE_X86)
     return 0;
-#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM_64)
+#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
   if ((feature & PSNIP_CPU_FEATURE_CPU_MASK) != PSNIP_CPU_FEATURE_ARM)
     return 0;
 #else
@@ -104,7 +104,7 @@ psnip_cpu_feature_check (enum PSnipCPUFeature feature) {
     return 0;
 
   return (psnip_cpuinfo[(i * 4) + r] >> b) & 1;
-#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM_64)
+#elif defined(PSNIP_CPU_ARCH_ARM) || defined(PSNIP_CPU_ARCH_ARM64)
   b = 1 << ((feature & 0xff) - 1);
   i = psnip_cpuinfo[(feature >> 0x08) & 0xff];
   return (psnip_cpuinfo[(feature >> 0x08) & 0xff] & b) == b;
