@@ -48,6 +48,9 @@
 #if !defined(PSNIP_ATOMIC_H)
 #define PSNIP_ATOMIC_H
 
+#include "../check/check.h"
+#include "../clock/clock.h"
+
 /* For maximum portability include the exact-int module from
    portable snippets. */
 #if \
@@ -61,6 +64,51 @@
 #    define psnip_int32_t int32_t
 #  endif
 #endif
+
+/* Error codes */
+#define PSNIP_ATOMIC_SUCCESS 0
+#define PSNIP_ATOMIC_ERROR_NULL_PTR -1
+#define PSNIP_ATOMIC_ERROR_TIMEOUT -2
+
+/* Default timeout in milliseconds */
+#define PSNIP_ATOMIC_DEFAULT_TIMEOUT 500
+
+/* Exponential backoff constants */
+#define PSNIP_ATOMIC_BACKOFF_INIT 1
+#define PSNIP_ATOMIC_BACKOFF_MAX 1024
+
+/* Time utilities */
+static inline int
+psnip_atomic__timespec_diff_ms(struct PsnipClockTimespec* start, struct PsnipClockTimespec* end) {
+  psnip_uint64_t start_ns = start->seconds * 1000000000ULL + start->nanoseconds;
+  psnip_uint64_t end_ns = end->seconds * 1000000000ULL + end->nanoseconds;
+  return (int) ((end_ns - start_ns) / 1000000ULL);
+}
+
+static inline int
+psnip_atomic__is_timeout(struct PsnipClockTimespec* start, int timeout_ms) {
+  if (timeout_ms <= 0) {
+    return 0;
+  }
+  struct PsnipClockTimespec now;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &now) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &now);
+  }
+  return psnip_atomic__timespec_diff_ms(start, &now) >= timeout_ms;
+}
+
+/* Exponential backoff sleep */
+static inline void
+psnip_atomic__backoff_sleep(int* backoff) {
+  /* Simple busy wait for short durations */
+  for (int i = 0; i < *backoff; i++) {
+    __asm__ volatile ("pause"); /* x86 */
+    /* For ARM, we could use "yield" instruction */
+  }
+  /* Double the backoff for next time, up to max */
+  *backoff = (*backoff * 2) > PSNIP_ATOMIC_BACKOFF_MAX ? PSNIP_ATOMIC_BACKOFF_MAX : (*backoff * 2);
+}
 
 #if !defined(PSNIP_ATOMIC_STATIC_INLINE)
 #  if defined(__GNUC__)
@@ -139,15 +187,73 @@ typedef atomic_int_fast32_t psnip_atomic_int32;
 #define PSNIP_ATOMIC_VAR_INIT(value) ATOMIC_VAR_INIT(value)
 
 #define psnip_atomic_int64_load(object) \
-  atomic_load(object)
+  (psnip_assert_not_null(object), atomic_load(object))
 #define psnip_atomic_int64_store(object, desired) \
-  atomic_store(object, desired)
+  (psnip_assert_not_null(object), atomic_store(object, desired))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int64_compare_exchange_timeout(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (atomic_compare_exchange_strong(object, expected, desired)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  atomic_compare_exchange_strong(object, expected, desired)
+  (psnip_atomic_int64_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int64_add(object, operand) \
-  atomic_fetch_add(object, operand)
+  (psnip_assert_not_null(object), atomic_fetch_add(object, operand))
 #define psnip_atomic_int64_sub(object, operand) \
-  atomic_fetch_sub(object, operand)
+  (psnip_assert_not_null(object), atomic_fetch_sub(object, operand))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int32_compare_exchange_timeout(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (atomic_compare_exchange_strong(object, expected, desired)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int32_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int32_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_fence() \
   atomic_thread_fence(memory_order_seq_cst)
 
@@ -160,15 +266,72 @@ typedef _Atomic psnip_int64_t psnip_atomic_int64;
 typedef _Atomic psnip_int32_t psnip_atomic_int32;
 
 #define psnip_atomic_int64_load(object) \
-  __c11_atomic_load(object, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __c11_atomic_load(object, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_store(object, desired) \
-  __c11_atomic_store(object, desired, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __c11_atomic_store(object, desired, __ATOMIC_SEQ_CST))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int64_compare_exchange_timeout(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__c11_atomic_compare_exchange_strong(object, expected, desired, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  __c11_atomic_compare_exchange_strong(object, expected, desired, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+  (psnip_atomic_int64_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int32_compare_exchange_timeout(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__c11_atomic_compare_exchange_strong(object, expected, desired, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int32_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int32_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int64_add(object, operand) \
-  __c11_atomic_fetch_add(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __c11_atomic_fetch_add(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_sub(object, operand) \
-  __c11_atomic_fetch_sub(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __c11_atomic_fetch_sub(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_fence() \
   __c11_atomic_thread_fence(__ATOMIC_SEQ_CST)
 
@@ -186,15 +349,72 @@ typedef psnip_int32_t psnip_atomic_int32;
 #endif
 
 #define psnip_atomic_int64_load(object) \
-  __atomic_load_n(object, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __atomic_load_n(object, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_store(object, desired) \
-  __atomic_store_n(object, desired, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __atomic_store_n(object, desired, __ATOMIC_SEQ_CST))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int64_compare_exchange_timeout(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__atomic_compare_exchange_n(object, expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  __atomic_compare_exchange_n(object, expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+  (psnip_atomic_int64_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int32_compare_exchange_timeout(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__atomic_compare_exchange_n(object, expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int32_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int32_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int64_add(object, operand) \
-  __atomic_add_fetch(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __atomic_add_fetch(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_sub(object, operand) \
-  __atomic_sub_fetch(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_assert_not_null(object), __atomic_sub_fetch(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_fence() \
   __atomic_thread_fence(__ATOMIC_SEQ_CST)
 
@@ -209,6 +429,7 @@ typedef psnip_int32_t psnip_atomic_int32;
 PSNIP_ATOMIC__FUNCTION
 psnip_int64_t
 psnip_atomic_int64_load(psnip_atomic_int64* object) {
+  psnip_assert_not_null(object);
   __sync_synchronize();
   return (psnip_int64_t) *object;
 }
@@ -216,20 +437,49 @@ psnip_atomic_int64_load(psnip_atomic_int64* object) {
 PSNIP_ATOMIC__FUNCTION
 void
 psnip_atomic_int64_store(psnip_atomic_int64* object, psnip_int64_t desired) {
+  psnip_assert_not_null(object);
   *object = desired;
   __sync_synchronize();
 }
 
-#define psnip_atomic_int64_compare_exchange(object, expected, desired)  \
-  __sync_bool_compare_and_swap(object, *(expected), desired)
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int64_compare_exchange_timeout(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__sync_bool_compare_and_swap(object, *expected, desired)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int64_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int64_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int64_add(object, operand) \
-  __sync_fetch_and_add(object, operand)
+  (psnip_assert_not_null(object), __sync_fetch_and_add(object, operand))
 #define psnip_atomic_int64_sub(object, operand) \
-  __sync_fetch_and_sub(object, operand)
+  (psnip_assert_not_null(object), __sync_fetch_and_sub(object, operand))
 
 PSNIP_ATOMIC__FUNCTION
 psnip_int32_t
 psnip_atomic_int32_load(psnip_atomic_int32* object) {
+  psnip_assert_not_null(object);
   __sync_synchronize();
   return (psnip_int32_t) *object;
 }
@@ -237,16 +487,44 @@ psnip_atomic_int32_load(psnip_atomic_int32* object) {
 PSNIP_ATOMIC__FUNCTION
 void
 psnip_atomic_int32_store(psnip_atomic_int32* object, psnip_int32_t desired) {
+  psnip_assert_not_null(object);
   *object = desired;
   __sync_synchronize();
 }
 
-#define psnip_atomic_int32_compare_exchange(object, expected, desired)  \
-  __sync_bool_compare_and_swap(object, *(expected), desired)
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int32_compare_exchange_timeout(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    if (__sync_bool_compare_and_swap(object, *expected, desired)) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int32_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int32_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int32_add(object, operand) \
-  __sync_fetch_and_add(object, operand)
+  (psnip_assert_not_null(object), __sync_fetch_and_add(object, operand))
 #define psnip_atomic_int32_sub(object, operand) \
-  __sync_fetch_and_sub(object, operand)
+  (psnip_assert_not_null(object), __sync_fetch_and_sub(object, operand))
 
 #define psnip_atomic_fence() \
   __sync_synchronize()
@@ -259,32 +537,94 @@ typedef long long volatile psnip_atomic_int64;
 typedef long volatile psnip_atomic_int32;
 
 #define psnip_atomic_int32_load(object) \
-  __pragma(warning(push)) \
+  (psnip_assert_not_null(object), __pragma(warning(push)) \
   __pragma(warning(disable:28112)) \
   (*(object)) \
-  __pragma(warning(pop))
+  __pragma(warning(pop)))
 #define psnip_atomic_int32_store(object, desired) \
-  InterlockedExchange(object, desired)
+  (psnip_assert_not_null(object), InterlockedExchange(object, desired))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int32_compare_exchange_timeout(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    psnip_int32_t old_expected = *expected;
+    psnip_int32_t result = InterlockedCompareExchange(object, desired, old_expected);
+    if (result == old_expected) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    *expected = result;
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
 #define psnip_atomic_int32_compare_exchange(object, expected, desired) \
-  InterlockedCompareExchange(object, desired, *(expected))
+  (psnip_atomic_int32_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int32_add(object, operand) \
-  InterlockedExchangeAdd(object, operand)
+  (psnip_assert_not_null(object), InterlockedExchangeAdd(object, operand))
 #define psnip_atomic_int32_sub(object, operand) \
-  InterlockedExchangeAdd(object, -(operand))
+  (psnip_assert_not_null(object), InterlockedExchangeAdd(object, -(operand)))
 
 #define psnip_atomic_int64_load(object) \
-  __pragma(warning(push)) \
+  (psnip_assert_not_null(object), __pragma(warning(push)) \
   __pragma(warning(disable:28112)) \
   (*(object)) \
-  __pragma(warning(pop))
+  __pragma(warning(pop)))
 #define psnip_atomic_int64_store(object, desired) \
-  InterlockedExchange64(object, desired)
-#define psnip_atomic_int64_compare_exchange(object, expected, desired)  \
-  InterlockedCompareExchange64(object, desired, *(expected))
+  (psnip_assert_not_null(object), InterlockedExchange64(object, desired))
+
+PSNIP_ATOMIC__FUNCTION int
+psnip_atomic_int64_compare_exchange_timeout(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired, int timeout_ms) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
+  
+  struct PsnipClockTimespec start;
+  if (psnip_clock_get_time(PSNIP_CLOCK_TYPE_MONOTONIC, &start) != 0) {
+    /* Fall back to wall clock if monotonic clock is not available */
+    psnip_clock_get_time(PSNIP_CLOCK_TYPE_WALL, &start);
+  }
+  
+  int backoff = PSNIP_ATOMIC_BACKOFF_INIT;
+  
+  while (1) {
+    psnip_int64_t old_expected = *expected;
+    psnip_int64_t result = InterlockedCompareExchange64(object, desired, old_expected);
+    if (result == old_expected) {
+      return PSNIP_ATOMIC_SUCCESS;
+    }
+    *expected = result;
+    
+    if (psnip_atomic__is_timeout(&start, timeout_ms)) {
+      return PSNIP_ATOMIC_ERROR_TIMEOUT;
+    }
+    
+    psnip_atomic__backoff_sleep(&backoff);
+  }
+}
+
+#define psnip_atomic_int64_compare_exchange(object, expected, desired) \
+  (psnip_atomic_int64_compare_exchange_timeout(object, expected, desired, PSNIP_ATOMIC_DEFAULT_TIMEOUT) == PSNIP_ATOMIC_SUCCESS)
+
 #define psnip_atomic_int64_add(object, operand) \
-  InterlockedExchangeAdd64(object, operand)
+  (psnip_assert_not_null(object), InterlockedExchangeAdd64(object, operand))
 #define psnip_atomic_int64_sub(object, operand) \
-  InterlockedExchangeAdd64(object, -(operand))
+  (psnip_assert_not_null(object), InterlockedExchangeAdd64(object, -(operand)))
 
 #define psnip_atomic_fence() \
   MemoryBarrier()
@@ -298,6 +638,7 @@ typedef psnip_int32_t psnip_atomic_int32;
 PSNIP_ATOMIC__FUNCTION
 psnip_int64_t
 psnip_atomic_int64_load(psnip_atomic_int64* object) {
+  psnip_assert_not_null(object);
   psnip_int64_t ret;
 #pragma omp critical(psnip_atomic)
   ret = *object;
@@ -307,6 +648,7 @@ psnip_atomic_int64_load(psnip_atomic_int64* object) {
 PSNIP_ATOMIC__FUNCTION
 void
 psnip_atomic_int64_store(psnip_atomic_int64* object, psnip_int64_t desired) {
+  psnip_assert_not_null(object);
 #pragma omp critical(psnip_atomic)
   *object = desired;
 }
@@ -314,6 +656,8 @@ psnip_atomic_int64_store(psnip_atomic_int64* object, psnip_int64_t desired) {
 PSNIP_ATOMIC__FUNCTION
 int
 psnip_atomic_int64_compare_exchange_(psnip_atomic_int64* object, psnip_int64_t* expected, psnip_int64_t desired) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
   int ret;
 #pragma omp critical(psnip_atomic)
   ret = (*object == *expected) ? ((*object = desired), 1) : 0;
@@ -326,6 +670,7 @@ psnip_atomic_int64_compare_exchange_(psnip_atomic_int64* object, psnip_int64_t* 
 PSNIP_ATOMIC__FUNCTION
 psnip_int64_t
 psnip_atomic_int64_add(psnip_atomic_int64* object, psnip_int64_t operand) {
+  psnip_assert_not_null(object);
   int ret;
 #pragma omp critical(psnip_atomic)
   *object = (ret = *object) + operand;
@@ -335,6 +680,7 @@ psnip_atomic_int64_add(psnip_atomic_int64* object, psnip_int64_t operand) {
 PSNIP_ATOMIC__FUNCTION
 psnip_int64_t
 psnip_atomic_int64_sub(psnip_atomic_int64* object, psnip_int64_t operand) {
+  psnip_assert_not_null(object);
   int ret;
 #pragma omp critical(psnip_atomic)
   *object = (ret = *object) - operand;
@@ -343,6 +689,7 @@ psnip_atomic_int64_sub(psnip_atomic_int64* object, psnip_int64_t operand) {
 PSNIP_ATOMIC__FUNCTION
 psnip_int32_t
 psnip_atomic_int32_load(psnip_atomic_int32* object) {
+  psnip_assert_not_null(object);
   psnip_int32_t ret;
 #pragma omp critical(psnip_atomic)
   ret = *object;
@@ -352,6 +699,7 @@ psnip_atomic_int32_load(psnip_atomic_int32* object) {
 PSNIP_ATOMIC__FUNCTION
 void
 psnip_atomic_int32_store(psnip_atomic_int32* object, psnip_int32_t desired) {
+  psnip_assert_not_null(object);
 #pragma omp critical(psnip_atomic)
   *object = desired;
 }
@@ -359,6 +707,8 @@ psnip_atomic_int32_store(psnip_atomic_int32* object, psnip_int32_t desired) {
 PSNIP_ATOMIC__FUNCTION
 int
 psnip_atomic_int32_compare_exchange_(psnip_atomic_int32* object, psnip_int32_t* expected, psnip_int32_t desired) {
+  psnip_assert_not_null(object);
+  psnip_assert_not_null(expected);
   int ret = 1;
 #pragma omp critical(psnip_atomic)
   ret = (*object == *expected) ? ((*object = desired), 1) : 0;
@@ -371,6 +721,7 @@ psnip_atomic_int32_compare_exchange_(psnip_atomic_int32* object, psnip_int32_t* 
 PSNIP_ATOMIC__FUNCTION
 psnip_int32_t
 psnip_atomic_int32_add(psnip_atomic_int32* object, psnip_int32_t operand) {
+  psnip_assert_not_null(object);
   int ret;
 #pragma omp critical(psnip_atomic)
   *object = (ret = *object) + operand;
@@ -380,6 +731,7 @@ psnip_atomic_int32_add(psnip_atomic_int32* object, psnip_int32_t operand) {
 PSNIP_ATOMIC__FUNCTION
 psnip_int32_t
 psnip_atomic_int32_sub(psnip_atomic_int32* object, psnip_int32_t operand) {
+  psnip_assert_not_null(object);
   int ret;
 #pragma omp critical(psnip_atomic)
   *object = (ret = *object) - operand;
