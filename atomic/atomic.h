@@ -48,6 +48,9 @@
 #if !defined(PSNIP_ATOMIC_H)
 #define PSNIP_ATOMIC_H
 
+/* Include exception handling for null pointer checks */
+#include "../exception/exception.h"
+
 /* For maximum portability include the exact-int module from
    portable snippets. */
 #if \
@@ -139,15 +142,15 @@ typedef atomic_int_fast32_t psnip_atomic_int32;
 #define PSNIP_ATOMIC_VAR_INIT(value) ATOMIC_VAR_INIT(value)
 
 #define psnip_atomic_int64_load(object) \
-  atomic_load(object)
+  (psnip_ptr_check(object), atomic_load(object))
 #define psnip_atomic_int64_store(object, desired) \
-  atomic_store(object, desired)
+  (psnip_ptr_check(object), atomic_store(object, desired))
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  atomic_compare_exchange_strong(object, expected, desired)
+  (psnip_ptr_check(object), psnip_ptr_check(expected), atomic_compare_exchange_strong(object, expected, desired))
 #define psnip_atomic_int64_add(object, operand) \
-  atomic_fetch_add(object, operand)
+  (psnip_ptr_check(object), atomic_fetch_add(object, operand))
 #define psnip_atomic_int64_sub(object, operand) \
-  atomic_fetch_sub(object, operand)
+  (psnip_ptr_check(object), atomic_fetch_sub(object, operand))
 #define psnip_atomic_fence() \
   atomic_thread_fence(memory_order_seq_cst)
 
@@ -160,15 +163,15 @@ typedef _Atomic psnip_int64_t psnip_atomic_int64;
 typedef _Atomic psnip_int32_t psnip_atomic_int32;
 
 #define psnip_atomic_int64_load(object) \
-  __c11_atomic_load(object, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __c11_atomic_load(object, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_store(object, desired) \
-  __c11_atomic_store(object, desired, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __c11_atomic_store(object, desired, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  __c11_atomic_compare_exchange_strong(object, expected, desired, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), psnip_ptr_check(expected), __c11_atomic_compare_exchange_strong(object, expected, desired, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_add(object, operand) \
-  __c11_atomic_fetch_add(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __c11_atomic_fetch_add(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_sub(object, operand) \
-  __c11_atomic_fetch_sub(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __c11_atomic_fetch_sub(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_fence() \
   __c11_atomic_thread_fence(__ATOMIC_SEQ_CST)
 
@@ -186,15 +189,15 @@ typedef psnip_int32_t psnip_atomic_int32;
 #endif
 
 #define psnip_atomic_int64_load(object) \
-  __atomic_load_n(object, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __atomic_load_n(object, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_store(object, desired) \
-  __atomic_store_n(object, desired, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __atomic_store_n(object, desired, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_compare_exchange(object, expected, desired) \
-  __atomic_compare_exchange_n(object, expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), psnip_ptr_check(expected), __atomic_compare_exchange_n(object, expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_add(object, operand) \
-  __atomic_add_fetch(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __atomic_add_fetch(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_int64_sub(object, operand) \
-  __atomic_sub_fetch(object, operand, __ATOMIC_SEQ_CST)
+  (psnip_ptr_check(object), __atomic_sub_fetch(object, operand, __ATOMIC_SEQ_CST))
 #define psnip_atomic_fence() \
   __atomic_thread_fence(__ATOMIC_SEQ_CST)
 

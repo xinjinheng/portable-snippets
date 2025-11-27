@@ -3,6 +3,9 @@
 
 #include <stdlib.h>
 
+/* Include exception handling for null pointer checks */
+#include "../exception/exception.h"
+
 #if !defined(psnip_uint8_t)
 #  include "../exact-int/exact-int.h"
 #endif
@@ -30,6 +33,10 @@ int            psnip_random_bytes    (enum PSnipRandomSource source,
 				      psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM(length)]);
 psnip_uint32_t psnip_random_get_seed (void);
 void           psnip_random_set_seed (psnip_uint32_t seed);
+
+/* Enhanced versions with built-in error checking */
+#define psnip_random_bytes_checked(source, length, data) \
+    (psnip_ptr_check(data), psnip_array_check(data, length), psnip_random_bytes(source, length, data))
 
 #if defined(__cplusplus)
 }
