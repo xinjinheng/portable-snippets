@@ -19,6 +19,21 @@
 
 #include <limits.h>
 
+/* Include exception handling for resource tracking */
+#include "../exception/exception.h"
+
+/* Resource initialization and cleanup tracking */
+typedef struct psnip_once_with_cleanup {
+    psnip_once once_flag;
+    void (*cleanup_func)(void);
+    const char *file;
+    int line;
+    const char *function;
+    struct psnip_once_with_cleanup *next;
+} psnip_once_with_cleanup_t;
+
+#define PSNIP_ONCE_WITH_CLEANUP_INIT { PSNIP_ONCE_INIT, NULL, NULL, 0, NULL, NULL }
+
 #if !defined(PSNIP_ONCE_BACKEND)
 #  if defined(__STDC_NO_THREADS__) && __STDC_NO_THREADS__
 #  elif defined(__EMSCRIPTEN__)
@@ -124,6 +139,99 @@ static void psnip_once_call(psnip_once* flag, void (*func)(void)) {
     *flag = 1;
   }
 }
+#endif
+
+/* Enhanced once functions with cleanup tracking */
+static void psnip_once_call_with_cleanup(psnip_once_with_cleanup_t* flag, void (*init_func)(void), void (*cleanup_func)(void)) {
+  psnip_ptr_check(flag);
+  psnip_ptr_check(init_func);
+  psnip_ptr_check(cleanup_func);
+  
+  psnip_once_call(&flag->once_flag, init_func);
+  flag->cleanup_func = cleanup_func;
+}
+
+static void psnip_once_cleanup(psnip_once_with_cleanup_t* flag) {
+  psnip_ptr_check(flag);
+  
+  if (flag->cleanup_func != NULL) {
+    flag->cleanup_func();
+    flag->cleanup_func = NULL;
+  }
+}
+
+#define psnip_once_init_with_cleanup(flag, init_func, cleanup_func) \
+    do { \
+        (flag)->file = __FILE__; \
+        (flag)->line = __LINE__; \
+        (flag)->function = __func__; \
+        psnip_once_call_with_cleanup(flag, init_func, cleanup_func); \
+    } while (0)
+
+/* Track all once-with-cleanup instances for automatic cleanup */
+#if PSNIP_RESOURCE_TRACKING_ENABLED
+static psnip_once_with_cleanup_t* psnip_once_cleanup_list = NULL;
+static psnip_atomic_int32 psnip_once_cleanup_list_lock = PSNIP_ATOMIC_VAR_INIT(0);
+
+static void psnip_once_add_to_cleanup_list(psnip_once_with_cleanup_t* flag) {
+  psnip_ptr_check(flag);
+  
+  /* Simple spin lock for thread safety */
+  psnip_int32_t state = 0;
+  while (!psnip_atomic_int32_compare_exchange(&psnip_once_cleanup_list_lock, &state, 1)) {
+    state = 0;
+  }
+  
+  /* Add to front of list */
+  flag->next = psnip_once_cleanup_list;
+  psnip_once_cleanup_list = flag;
+  
+  /* Release lock */
+  psnip_atomic_int32_store(&psnip_once_cleanup_list_lock, 0);
+}
+
+static void psnip_once_remove_from_cleanup_list(psnip_once_with_cleanup_t* flag) {
+  psnip_ptr_check(flag);
+  
+  /* Simple spin lock for thread safety */
+  psnip_int32_t state = 0;
+  while (!psnip_atomic_int32_compare_exchange(&psnip_once_cleanup_list_lock, &state, 1)) {
+    state = 0;
+  }
+  
+  /* Remove from list */
+  psnip_once_with_cleanup_t** current = &psnip_once_cleanup_list;
+  while (*current != NULL) {
+    if (*current == flag) {
+      *current = flag->next;
+      break;
+    }
+    current = &(*current)->next;
+  }
+  
+  /* Release lock */
+  psnip_atomic_int32_store(&psnip_once_cleanup_list_lock, 0);
+}
+
+/* Cleanup all once-with-cleanup instances */
+void psnip_once_cleanup_all(void) {
+  psnip_once_with_cleanup_t* current = psnip_once_cleanup_list;
+  while (current != NULL) {
+    psnip_once_cleanup(current);
+    current = current->next;
+  }
+}
+
+/* Override the init macro to add to cleanup list */
+#undef psnip_once_init_with_cleanup
+#define psnip_once_init_with_cleanup(flag, init_func, cleanup_func) \
+    do { \
+        (flag)->file = __FILE__; \
+        (flag)->line = __LINE__; \
+        (flag)->function = __func__; \
+        psnip_once_call_with_cleanup(flag, init_func, cleanup_func); \
+        psnip_once_add_to_cleanup_list(flag); \
+    } while (0)
 #endif
 
 #endif /* !defined(PSNIP_ONCE__H) */

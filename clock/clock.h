@@ -61,6 +61,90 @@ struct PsnipClockTimespec {
   psnip_uint64_t nanoseconds;
 };
 
+/* High-precision timer for network timeout */
+typedef struct PsnipClockTimer {
+  struct PsnipClockTimespec start_time;
+  psnip_uint64_t timeout_ms;
+  enum PsnipClockType clock_type;
+} PsnipClockTimer;
+
+/* Initialize a timer with specified timeout in milliseconds */
+PSNIP_CLOCK__FUNCTION void psnip_clock_timer_init(PsnipClockTimer* timer, psnip_uint64_t timeout_ms, enum PsnipClockType clock_type) {
+  psnip_ptr_check(timer);
+  psnip_clock_get_time(clock_type, &timer->start_time);
+  timer->timeout_ms = timeout_ms;
+  timer->clock_type = clock_type;
+}
+
+/* Check if the timer has expired */
+PSNIP_CLOCK__FUNCTION int psnip_clock_timer_is_expired(const PsnipClockTimer* timer) {
+  psnip_ptr_check(timer);
+  return psnip_clock_timer_get_elapsed_ms(timer) >= timer->timeout_ms;
+}
+
+/* Get elapsed time in milliseconds since timer initialization */
+PSNIP_CLOCK__FUNCTION psnip_uint64_t psnip_clock_timer_get_elapsed_ms(const PsnipClockTimer* timer) {
+  psnip_ptr_check(timer);
+  struct PsnipClockTimespec current_time;
+  psnip_clock_get_time(timer->clock_type, &current_time);
+  return psnip_clock_timespec_diff_ms(&current_time, &timer->start_time);
+}
+
+/* Get remaining time in milliseconds before timer expiration */
+PSNIP_CLOCK__FUNCTION psnip_uint64_t psnip_clock_timer_get_remaining_ms(const PsnipClockTimer* timer) {
+  psnip_ptr_check(timer);
+  psnip_uint64_t elapsed = psnip_clock_timer_get_elapsed_ms(timer);
+  return (elapsed >= timer->timeout_ms) ? 0 : (timer->timeout_ms - elapsed);
+}
+
+/* Reset the timer with the same timeout */
+PSNIP_CLOCK__FUNCTION void psnip_clock_timer_reset(PsnipClockTimer* timer) {
+  psnip_ptr_check(timer);
+  psnip_clock_get_time(timer->clock_type, &timer->start_time);
+}
+
+/* Set a new timeout value for the timer */
+PSNIP_CLOCK__FUNCTION void psnip_clock_timer_set_timeout(PsnipClockTimer* timer, psnip_uint64_t timeout_ms) {
+  psnip_ptr_check(timer);
+  timer->timeout_ms = timeout_ms;
+}
+
+/* Calculate the difference between two timespecs in milliseconds */
+PSNIP_CLOCK__FUNCTION psnip_uint64_t psnip_clock_timespec_diff_ms(const struct PsnipClockTimespec* end, const struct PsnipClockTimespec* start) {
+  psnip_ptr_check(end);
+  psnip_ptr_check(start);
+  
+  psnip_uint64_t end_ms = end->seconds * 1000 + end->nanoseconds / 1000000;
+  psnip_uint64_t start_ms = start->seconds * 1000 + start->nanoseconds / 1000000;
+  
+  return (end_ms >= start_ms) ? (end_ms - start_ms) : 0;
+}
+
+/* Calculate the difference between two timespecs in nanoseconds */
+PSNIP_CLOCK__FUNCTION psnip_uint64_t psnip_clock_timespec_diff_ns(const struct PsnipClockTimespec* end, const struct PsnipClockTimespec* start) {
+  psnip_ptr_check(end);
+  psnip_ptr_check(start);
+  
+  psnip_uint64_t end_ns = end->seconds * 1000000000 + end->nanoseconds;
+  psnip_uint64_t start_ns = start->seconds * 1000000000 + start->nanoseconds;
+  
+  return (end_ns >= start_ns) ? (end_ns - start_ns) : 0;
+}
+
+/* Add milliseconds to a timespec */
+PSNIP_CLOCK__FUNCTION void psnip_clock_timespec_add_ms(struct PsnipClockTimespec* ts, psnip_uint64_t ms) {
+  psnip_ptr_check(ts);
+  
+  ts->seconds += ms / 1000;
+  ts->nanoseconds += (ms % 1000) * 1000000;
+  
+  /* Handle overflow */
+  if (ts->nanoseconds >= 1000000000) {
+    ts->seconds += ts->nanoseconds / 1000000000;
+    ts->nanoseconds = ts->nanoseconds % 1000000000;
+  }
+}
+
 /* Methods we support: */
 
 #define PSNIP_CLOCK_METHOD_CLOCK_GETTIME                   1

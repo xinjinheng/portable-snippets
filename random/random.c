@@ -70,6 +70,9 @@ psnip_random_secure_generate_getrandom(size_t length, psnip_uint8_t data[PSNIP_R
   size_t bytes_read = 0;
   int r;
 
+  psnip_ptr_check(data);
+  psnip_array_check(data, length);
+
   while (bytes_read < length) {
     r = psnip_random__getrandom(&(data[bytes_read]), length - bytes_read, 0);
     if (r == -1)
@@ -102,6 +105,9 @@ psnip_random__rdrand (size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM
   unsigned int v;
 #endif
 
+  psnip_ptr_check(data);
+  psnip_array_check(data, length);
+
   while (remaining > 0) {
     do {
 #if defined(PSNIP_CPU_ARCH_X86_64)
@@ -120,9 +126,11 @@ psnip_random__rdrand (size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM
     } while (r == 0);
 
     if (remaining >= sizeof(v)) {
+      psnip_array_check_bounds(data, length - remaining, length);
       memcpy(&(data[length - remaining]), &v, sizeof(v));
       remaining -= sizeof(v);
     } else {
+      psnip_array_check_bounds(data, length - remaining, length);
       memcpy(&(data[length - remaining]), &v, remaining);
       remaining = 0;
     }
@@ -137,7 +145,9 @@ static HMODULE psnip_rand_secure__advapi32_dll = NULL;
 static BOOLEAN (APIENTRY *psnip_rand_secure__RtlGenRandom)(void*, ULONG);
 
 static int psnip_random_secure_generate_RtlGenRandom(size_t length, psnip_uint8_t data[PSNIP_RANDOM_ARRAY_PARAM(length)]) {
-  assert(psnip_rand_secure__RtlGenRandom != NULL);
+  psnip_ptr_check(data);
+  psnip_array_check(data, length);
+  psnip_assert(psnip_rand_secure__RtlGenRandom != NULL, "RtlGenRandom not initialized");
 
   return psnip_rand_secure__RtlGenRandom(data, (ULONG) length) ? 0 : -3;
 }
@@ -166,6 +176,9 @@ psnip_random_secure_generate_dev_random(size_t length, psnip_uint8_t data[PSNIP_
   static FILE* dev_random = NULL;
   size_t bytes_read = 0;
 
+  psnip_ptr_check(data);
+  psnip_array_check(data, length);
+
   if (dev_random == NULL) {
     dev_random = fopen("/dev/random", "rb");
     if (dev_random == NULL)
@@ -186,8 +199,11 @@ psnip_random_secure_generate_dev_urandom(size_t length, psnip_uint8_t data[PSNIP
   static FILE* dev_urandom = NULL;
   size_t bytes_read = 0;
 
+  psnip_ptr_check(data);
+  psnip_array_check(data, length);
+
   if (dev_urandom == NULL) {
-    dev_urandom = fopen("/dev/random", "rb");
+    dev_urandom = fopen("/dev/urandom", "rb"); // Fixed typo: was "/dev/random"
     if (dev_urandom == NULL)
       return -1;
   }

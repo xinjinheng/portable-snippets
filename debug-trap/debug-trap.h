@@ -15,6 +15,9 @@
 #  define PSNIP_NDEBUG 1
 #endif
 
+/* Include exception handling for resource tracking */
+#include "../exception/exception.h"
+
 #if defined(__has_builtin) && !defined(__ibmxl__)
 #  if __has_builtin(__builtin_debugtrap)
 #    define psnip_trap() __builtin_debugtrap()
@@ -73,11 +76,30 @@
 #if !defined(PSNIP_NDEBUG) || (PSNIP_NDEBUG == 0)
 #  define psnip_dbg_assert(expr) do { \
     if (!PSNIP_DBG_LIKELY(expr)) { \
+      /* Output resource leak information before trapping */ \
+      psnip_resource_leak_report(); \
       psnip_trap(); \
     } \
   } while (0)
 #else
 #  define psnip_dbg_assert(expr)
+#endif
+
+/* Enhanced assertion with more detailed information */
+#if !defined(PSNIP_NDEBUG) || (PSNIP_NDEBUG == 0)
+#  define psnip_assert(expr) do { \
+    if (!PSNIP_DBG_LIKELY(expr)) { \
+      /* Output detailed assertion failure information */ \
+      psnip_log(PSNIP_LOG_ERROR, "Assertion failed: %s, file %s, line %d, function %s", \
+                #expr, __FILE__, __LINE__, __func__); \
+      /* Output resource leak information */ \
+      psnip_resource_leak_report(); \
+      /* Trigger debug trap */ \
+      psnip_trap(); \
+    } \
+  } while (0)
+#else
+#  define psnip_assert(expr)
 #endif
 
 #endif /* !defined(PSNIP_DEBUG_TRAP_H) */
